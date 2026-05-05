@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<title>Alveare PRO</title>
+
+<style>
+:root {
+    --hex-side: 113px;
+    --hex-w: calc(var(--hex-side) * 2);
+    --hex-h: calc(var(--hex-side) * 1.732);
+}
+
+body {
+    margin: 0;
+    font-family: sans-serif;
+    overflow-y: auto;
+    overflow-x: hidden;
+}
+
+/* HEADER */
+#ui {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    background: #ffe28a;
+    padding: 10px;
+    z-index: 10;
+    display: flex;
+    justify-content: space-between;
+}
+
+#controls { max-width: 65%; }
+
+#actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+#logo { height: 100px; }
+
+/* WORKSPACE */
+#workspace {
+    position: absolute;
+    top: 110px;
+    left: 0;
+    right: 0;
+    bottom: 80px;
+    overflow: auto;
+}
+
+/* GRID */
+#bg { position: absolute; inset: -500px; }
+
+.hex-bg, .hexagon {
+    position: absolute;
+    width: var(--hex-w);
+    height: var(--hex-h);
+    clip-path: polygon(25% 0%,75% 0%,100% 50%,75% 100%,25% 100%,0% 50%);
+}
+
+.hex-bg {
+    background: rgba(255,230,120,0.4);
+    border: 2px solid rgba(200,150,0,0.6);
+}
+
+.hexagon {
+    overflow: hidden;
+    cursor: grab;
+}
+
+.hexagon.selected {
+    outline: 4px solid red;
+    z-index: 5;
+}
+
+.hex-content {
+    width:100%;
+    height:100%;
+    background-size:cover;
+    background-position:center;
+}
+
+/* FOOTER */
+#footer {
+    position: fixed;
+    bottom: 0;
+    width:100%;
+    height:80px;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    font-size:44px;
+    color:#3aa6ff;
+    background:#fff4b0;
+    font-family:'OpenDyslexic', Arial, sans-serif;
+}
+
+@font-face {
+    font-family: 'OpenDyslexic';
+    src: url('https://cdn.jsdelivr.net/gh/antijingoist/opendyslexic/web/OpenDyslexic-Regular.otf');
+}
+</style>
+</head>
+
+<body>
+
+<div id="ui">
+
+<div id="controls">
+<strong>Controlli:</strong>
+Drag = sposta | Rotella = ruota | Shift+Rotella = zoom |
+Shift+Drag = pan interno | Rilascio = snap |
+Click = seleziona | Canc = elimina
+<br>
+<input type="file" id="upload" multiple>
+<button id="deleteBtn">🗑️</button>
+<button id="undoBtn">↩️</button>
+<button id="redoBtn">↪️</button>
+</div>
+
+<div id="actions">
+<button id="saveBtn">SALVA PATTERN</button>
+<button id="saveProject">SALVA PROGETTO</button>
+<button id="loadProjectBtn">CARICA PROGETTO</button>
+<input type="file" id="loadProject" style="display:none">
+<img id="logo"
+src="https://www.unito.it/themes/custom/unito_portale/media/loghi/logo_unito_verticale.svg">
+</div>
+
+</div>
+
+<div id="workspace"><div id="bg"></div></div>
+<div id="footer">IL GEOMETRA CERAMISTA</div>
+
+<script>
+const upload = document.getElementById('upload');
+const workspace = document.getElementById('workspace');
+const bg = document.getElementById('bg');
+
+let selectedHex = null;
+let history = [];
+let redoStack = [];
+
+/* GEOMETRIA */
+const hexSide = 113;
+const hexW = hexSide * 2;
+const hexH = hexSide * 1.732;
+const stepX = hexW * 0.75;
+const stepY = hexH;
+
+/* GRID */
+function createGrid(){
+    for(let col=-5; col<30; col++){
+        for(let row=-5; row<30; row++){
+            let x = col * stepX;
+            let y = row * stepY + (col % 2 ? stepY/2 : 0);
+
+            const cell = document.createElement('div');
+            cell.className = 'hex-bg';
+            cell.style.transform = `translate(${x}px, ${y}px)`;
+            bg.appendChild(cell);
+        }
+    }
+}
+createGrid();
+
+/* SNAP */
+function snap(hex){
+    let x = hex.state.x;
+    let y = hex.state.y;
+
+    let col = Math.round(x / stepX);
+
+    let targetY = (col % 2 === 0)
+        ? Math.round(y / stepY) * stepY
+        : Math.round((y - stepY/2)/stepY)*stepY + stepY/2;
+
+    hex.state.x = col * stepX;
+    hex.state.y = targetY;
+
+    update(hex);
+}
+
+/* CREATE */
+function createHex(src, customState=null, save=true){
+    const hex=document.createElement('div');
+    hex.className='hexagon';
+
+    const content=document.createElement('div');
+    content.className='hex-content';
+    content.style.backgroundImage=`url(${src})`;
+    hex.appendChild(content);
+
+    hex.state = customState || {
+        x:100,y:100,rotation:0,scale:1,offsetX:0,offsetY:0
+    };
+
+    update(hex);
+    workspace.appendChild(hex);
+
+    hex.onclick = ()=>{
+        if(selectedHex) selectedHex.classList.remove('selected');
+        selectedHex=hex;
+        hex.classList.add('selected');
+    };
+
+    attachEvents(hex);
+    if(save) saveState();
+}
+
+/* UPDATE */
+function update(hex){
+    const s=hex.state;
+    hex.style.transform=`translate(${s.x}px,${s.y}px)`;
+    hex.firstChild.style.transform=
+    `translate(${s.offsetX}px,${s.offsetY}px) rotate(${s.rotation}deg) scale(${s.scale})`;
+}
+
+/* EVENTS */
+function attachEvents(hex){
+    let mode=null,lastX=0,lastY=0;
+
+    hex.onpointerdown=e=>{
+        hex.setPointerCapture(e.pointerId);
+        mode=e.shiftKey?'pan':'drag';
+        lastX=e.clientX; lastY=e.clientY;
+    };
+
+    hex.onpointermove=e=>{
+        if(!mode) return;
+        let dx=e.clientX-lastX;
+        let dy=e.clientY-lastY;
+        lastX=e.clientX; lastY=e.clientY;
+
+        if(mode==='drag'){hex.state.x+=dx; hex.state.y+=dy;}
+        if(mode==='pan'){hex.state.offsetX+=dx; hex.state.offsetY+=dy;}
+
+        update(hex);
+    };
+
+    hex.onpointerup=()=>{
+        if(mode==='drag') snap(hex);
+        mode=null;
+        saveState();
+    };
+
+    hex.onwheel=e=>{
+        e.preventDefault();
+        if(e.shiftKey){
+            hex.state.scale=Math.min(Math.max(0.5,hex.state.scale-e.deltaY*0.001),3);
+        } else {
+            hex.state.rotation+=e.deltaY*0.1;
+        }
+        update(hex);
+    };
+}
+
+/* HISTORY */
+function saveState(){
+    const state=[...document.querySelectorAll('.hexagon')].map(h=>({
+        img:h.querySelector('.hex-content').style.backgroundImage,
+        state:{...h.state}
+    }));
+    history.push(JSON.stringify(state));
+    redoStack=[];
+}
+
+undoBtn.onclick=()=>{
+    if(history.length<2) return;
+    redoStack.push(history.pop());
+    loadState(history[history.length-1]);
+};
+
+redoBtn.onclick=()=>{
+    if(!redoStack.length) return;
+    const s=redoStack.pop();
+    history.push(s);
+    loadState(s);
+};
+
+function loadState(str){
+    workspace.querySelectorAll('.hexagon').forEach(h=>h.remove());
+    JSON.parse(str).forEach(item=>{
+        createHex(item.img.slice(5,-2), item.state, false);
+    });
+}
+
+/* DELETE */
+deleteBtn.onclick=()=>{
+    if(selectedHex){
+        selectedHex.remove();
+        selectedHex=null;
+        saveState();
+    }
+};
+
+/* UPLOAD */
+upload.onchange=e=>{
+    [...e.target.files].forEach(f=>{
+        createHex(URL.createObjectURL(f));
+    });
+};
+
+/* SAVE PROJECT */
+saveProject.onclick=()=>{
+    const blob=new Blob([history[history.length-1]],{type:"application/json"});
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(blob);
+    a.download="progetto.json";
+    a.click();
+};
+
+/* LOAD PROJECT */
+loadProjectBtn.onclick=()=> loadProject.click();
+
+loadProject.onchange=e=>{
+    const reader=new FileReader();
+    reader.onload=()=>{
+        loadState(reader.result);
+        history=[reader.result];
+    };
+    reader.readAsText(e.target.files[0]);
+};
+
+/* ===== EXPORT PNG ===== */
+saveBtn.onclick = ()=>{
+
+    const hexes = document.querySelectorAll('.hexagon');
+    if(hexes.length === 0){
+        alert("Nessuna immagine");
+        return;
+    }
+
+    let minX=Infinity, minY=Infinity, maxX=-Infinity, maxY=-Infinity;
+
+    hexes.forEach(h=>{
+        const r = h.getBoundingClientRect();
+        minX = Math.min(minX, r.left);
+        minY = Math.min(minY, r.top);
+        maxX = Math.max(maxX, r.right);
+        maxY = Math.max(maxY, r.bottom);
+    });
+
+    const width = maxX - minX;
+    const height = maxY - minY;
+
+    const scale = 3;
+    const canvas = document.createElement('canvas');
+
+    canvas.width = width * scale;
+    canvas.height = height * scale;
+
+    const ctx = canvas.getContext('2d');
+    ctx.scale(scale, scale);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+
+    const promises = [];
+
+    hexes.forEach(hex=>{
+        const content = hex.querySelector('.hex-content');
+        const url = getComputedStyle(content).backgroundImage.slice(5,-2);
+
+        const img = new Image();
+        img.src = url;
+
+        const rect = hex.getBoundingClientRect();
+        const x = rect.left - minX;
+        const y = rect.top - minY;
+        const s = hex.state;
+
+        promises.push(new Promise(res=>{
+            img.onload = ()=>{
+                ctx.save();
+
+                const w = rect.width;
+                const h = rect.height;
+
+                ctx.beginPath();
+                ctx.moveTo(x+w*0.25,y);
+                ctx.lineTo(x+w*0.75,y);
+                ctx.lineTo(x+w,y+h*0.5);
+                ctx.lineTo(x+w*0.75,y+h);
+                ctx.lineTo(x+w*0.25,y+h);
+                ctx.lineTo(x,y+h*0.5);
+                ctx.closePath();
+                ctx.clip();
+
+                ctx.translate(x+w/2,y+h/2);
+                ctx.rotate(s.rotation*Math.PI/180);
+                ctx.scale(s.scale,s.scale);
+
+                const imgRatio = img.width / img.height;
+                const boxRatio = w / h;
+
+                let drawW, drawH;
+
+                if (imgRatio > boxRatio) {
+                    drawH = h;
+                    drawW = h * imgRatio;
+                } else {
+                    drawW = w;
+                    drawH = w / imgRatio;
+                }
+
+                ctx.drawImage(
+                    img,
+                    -drawW/2 + s.offsetX,
+                    -drawH/2 + s.offsetY,
+                    drawW,
+                    drawH
+                );
+
+                ctx.restore();
+                res();
+            };
+        }));
+    });
+
+    Promise.all(promises).then(()=>{
+        const name = prompt("Nome file:", "pattern") || "pattern";
+
+        const link = document.createElement('a');
+        link.download = name + ".png";
+        link.href = canvas.toDataURL("image/png", 1.0);
+        link.click();
+    });
+};
+</script>
+
+</body>
+</html>
